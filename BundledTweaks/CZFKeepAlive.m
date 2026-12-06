@@ -26,6 +26,8 @@
 static AVAudioPlayer *gPlayer = nil;
 static NSTimer *gWatchdog = nil;
 static BOOL gInBackground = NO;
+// The guest app and injected tweaks share one process-wide AVAudioSession.
+// Keep the app's non-default audio category intact during keepalive.
 // 3.8.498（L17）：block 观察者返的 token 必须留住（见
 // CZFHostKeepAlive.swift 同款注释），丢掉就当场注销。
 static NSMutableArray *gCZFKeepAliveObservers = nil;
@@ -68,9 +70,17 @@ static NSData *CZFSilentWAVData(void) {
 static void CZFStartPlayer(void) {
     if (gPlayer && gPlayer.isPlaying) return;
     AVAudioSession *session = [AVAudioSession sharedInstance];
-    [session setCategory:AVAudioSessionCategoryPlayback
-             withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                   error:nil];
+    // A media app may already have configured playback-specific options or
+    // another active audio category. setCategory takes effect immediately and
+    // would overwrite that process-wide configuration. Only promote the two
+    // default ambient categories, where keepalive needs background audio.
+    NSString *category = session.category;
+    if ([category isEqualToString:AVAudioSessionCategoryAmbient] ||
+        [category isEqualToString:AVAudioSessionCategorySoloAmbient]) {
+        [session setCategory:AVAudioSessionCategoryPlayback
+                 withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                       error:nil];
+    }
     [session setActive:YES error:nil];
     if (!gPlayer) {
         gPlayer = [[AVAudioPlayer alloc] initWithData:CZFSilentWAVData() error:nil];
@@ -110,9 +120,9 @@ static void CZFStopKeepAlive(void) {
         [gWatchdog invalidate];
         gWatchdog = nil;
         [gPlayer pause];
-        [[AVAudioSession sharedInstance] setActive:NO
-                                       withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                                             error:nil];
+        // Do not deactivate the process-wide session: the guest app's own
+        // player uses the same AVAudioSession, and setActive:NO can stop it.
+        // Pause only this tweak's silent player; the guest app owns its session.
     } @catch (__unused NSException *e) {}
 }
 
