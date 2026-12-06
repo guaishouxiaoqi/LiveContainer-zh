@@ -2,7 +2,251 @@
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <objc/runtime.h>
+#include <objc/message.h>
+#include <mach-o/dyld.h>
+#include <string.h>
+#include <unistd.h>
 #import "../LiveContainer/utils.h"
+
+// Diagnostic-only: observe public MediaPlayer Objective-C entry points without
+// reading or logging any Now Playing dictionary values or adding command targets.
+static dispatch_queue_t gCZFNPDiagQueue;
+static os_unfair_lock gCZFNPDiagLock = OS_UNFAIR_LOCK_INIT;
+static IMP gCZFNPDiagOriginalSetInfo = NULL;
+static IMP gCZFNPDiagOriginalRemoteCenter = NULL;
+static __weak id gCZFNPDiagRemoteCenter = nil;
+static BOOL gCZFNPDiagInfoHookInstalled = NO;
+static BOOL gCZFNPDiagRemoteHookInstalled = NO;
+static BOOL gCZFNPDiagStarted = NO;
+static NSString *gCZFNPDiagLastInfoSignature = nil;
+static NSString *gCZFNPDiagLastRemoteSignature = nil;
+static NSUInteger gCZFNPDiagInfoWriteCount = 0;
+static NSUInteger gCZFNPDiagRemoteAccessCount = 0;
+
+static NSString *CZFNPDiagSafeToken(NSString *value) {
+    if (![value isKindOfClass:NSString.class]) return @"unknown";
+    NSMutableString *safe = [NSMutableString string];
+    NSUInteger limit = MIN(value.length, 96);
+    for (NSUInteger i = 0; i < limit; i++) {
+        unichar c = [value characterAtIndex:i];
+        BOOL allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                       (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':';
+        [safe appendFormat:@"%C", allowed ? c : '_'];
+    }
+    return safe.length ? safe : @"unknown";
+}
+
+static void CZFNPDiagEmit(NSString *event) {
+    dispatch_queue_t queue = gCZFNPDiagQueue;
+    if (!queue) return;
+    NSString *guestID = CZFNPDiagSafeToken(NSUserDefaults.lcGuestAppId ?: NSBundle.mainBundle.bundleIdentifier);
+    NSString *mode = NSUserDefaults.isLiveProcess ? @"liveprocess" : @"classic";
+    NSString *line = [NSString stringWithFormat:@"time=%.3f pid=%d guest=%@ mode=%@ %@",
+                      NSDate.date.timeIntervalSince1970, getpid(), guestID, mode, event ?: @"event=unknown"];
+    dispatch_async(queue, ^{
+        NSLog(@"[LCNowPlayingDiag] %@", line);
+    });
+}
+
+static NSString *CZFNPDiagKeySummary(id info) {
+    if (!info) return @"";
+    if (![info isKindOfClass:NSDictionary.class]) return @"not_dictionary";
+    NSArray *keys = [(NSDictionary *)info allKeys];
+    NSMutableArray<NSString *> *safeKeys = [NSMutableArray array];
+    NSUInteger limit = MIN(keys.count, 32);
+    for (NSUInteger i = 0; i < limit; i++) {
+        id key = keys[i];
+        [safeKeys addObject:[key isKindOfClass:NSString.class] ? CZFNPDiagSafeToken(key) : @"non_string_key"];
+    }
+    if (keys.count > limit) [safeKeys addObject:@"more_keys_omitted"];
+    [safeKeys sortUsingSelector:@selector(compare:)];
+    return [safeKeys componentsJoinedByString:@","];
+}
+
+static NSString *CZFNPDiagCommandEnabled(id center, const char *commandSelectorName) {
+    SEL commandSelector = sel_registerName(commandSelectorName);
+    SEL enabledSelector = sel_registerName("isEnabled");
+    if (!center || ![center respondsToSelector:commandSelector]) return @"na";
+    id command = ((id (*)(id, SEL))objc_msgSend)(center, commandSelector);
+    if (!command || ![command respondsToSelector:enabledSelector]) return @"na";
+    BOOL enabled = ((BOOL (*)(id, SEL))objc_msgSend)(command, enabledSelector);
+    return enabled ? @"1" : @"0";
+}
+
+static void CZFNPDiagLogRemoteSnapshot(id center, NSString *source) {
+    @try {
+        NSString *snapshot = [NSString stringWithFormat:@"play=%@,pause=%@,toggle=%@,next=%@,previous=%@",
+                             CZFNPDiagCommandEnabled(center, "playCommand"),
+                             CZFNPDiagCommandEnabled(center, "pauseCommand"),
+                             CZFNPDiagCommandEnabled(center, "togglePlayPauseCommand"),
+                             CZFNPDiagCommandEnabled(center, "nextTrackCommand"),
+                             CZFNPDiagCommandEnabled(center, "previousTrackCommand")];
+        os_unfair_lock_lock(&gCZFNPDiagLock);
+        NSUInteger count = ++gCZFNPDiagRemoteAccessCount;
+        BOOL shouldLog = ![snapshot isEqualToString:gCZFNPDiagLastRemoteSignature] || count == 1 || count % 30 == 0;
+        if (shouldLog) gCZFNPDiagLastRemoteSignature = [snapshot copy];
+        os_unfair_lock_unlock(&gCZFNPDiagLock);
+        if (shouldLog) {
+            CZFNPDiagEmit([NSString stringWithFormat:@"event=remote_center_snapshot source=%@ enabled={%@} remote_events=not_observed",
+                           CZFNPDiagSafeToken(source), snapshot]);
+        }
+    } @catch (__unused NSException *exception) {
+        CZFNPDiagEmit(@"event=remote_center_snapshot status=read_error remote_events=not_observed");
+    }
+}
+
+static void CZFNPDiagSetNowPlayingInfo(id self, SEL command, NSDictionary *info) {
+    if (gCZFNPDiagOriginalSetInfo) {
+        ((void (*)(id, SEL, id))gCZFNPDiagOriginalSetInfo)(self, command, info);
+    }
+    @try {
+        NSString *state = info ? @"non_nil" : @"nil";
+        NSString *keys = CZFNPDiagKeySummary(info);
+        NSString *signature = [NSString stringWithFormat:@"%@|%@", state, keys];
+        os_unfair_lock_lock(&gCZFNPDiagLock);
+        NSUInteger count = ++gCZFNPDiagInfoWriteCount;
+        BOOL shouldLog = ![signature isEqualToString:gCZFNPDiagLastInfoSignature] || count == 1 || count % 30 == 0;
+        if (shouldLog) gCZFNPDiagLastInfoSignature = [signature copy];
+        id remoteCenter = gCZFNPDiagRemoteCenter;
+        os_unfair_lock_unlock(&gCZFNPDiagLock);
+        if (shouldLog) {
+            CZFNPDiagEmit([NSString stringWithFormat:@"event=now_playing_set state=%@ keys={%@} setter_calls=%lu",
+                           state, keys, (unsigned long)count]);
+        }
+        if (remoteCenter) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CZFNPDiagLogRemoteSnapshot(remoteCenter, @"after_now_playing_set");
+            });
+        }
+    } @catch (__unused NSException *exception) {
+        CZFNPDiagEmit(@"event=now_playing_set status=redacted_log_error");
+    }
+}
+
+static id CZFNPDiagSharedRemoteCommandCenter(id self, SEL command) {
+    id center = nil;
+    if (gCZFNPDiagOriginalRemoteCenter) {
+        center = ((id (*)(id, SEL))gCZFNPDiagOriginalRemoteCenter)(self, command);
+    }
+    if (center) {
+        os_unfair_lock_lock(&gCZFNPDiagLock);
+        gCZFNPDiagRemoteCenter = center;
+        os_unfair_lock_unlock(&gCZFNPDiagLock);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CZFNPDiagLogRemoteSnapshot(center, @"shared_command_center_accessor");
+        });
+    }
+    return center;
+}
+
+static BOOL CZFNPDiagMethodShape(Method method, unsigned int argumentCount, char returnType) {
+    if (!method || method_getNumberOfArguments(method) != argumentCount) return NO;
+    char type[16] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    return type[0] == returnType;
+}
+
+static void CZFNPDiagInstallHooks(NSString *source) {
+    Class infoClass = objc_lookUpClass("MPNowPlayingInfoCenter");
+    Class remoteClass = objc_lookUpClass("MPRemoteCommandCenter");
+    NSString *infoStatus = infoClass ? @"method_missing" : @"class_not_loaded";
+    NSString *remoteStatus = remoteClass ? @"method_missing" : @"class_not_loaded";
+
+    os_unfair_lock_lock(&gCZFNPDiagLock);
+    if (infoClass && !gCZFNPDiagInfoHookInstalled) {
+        SEL setter = sel_registerName("setNowPlayingInfo:");
+        Method method = class_getInstanceMethod(infoClass, setter);
+        if (CZFNPDiagMethodShape(method, 3, 'v')) {
+            IMP previous = method_getImplementation(method);
+            if (previous && previous != (IMP)CZFNPDiagSetNowPlayingInfo) {
+                // Publish the original before the replacement becomes callable.
+                gCZFNPDiagOriginalSetInfo = previous;
+                IMP replaced = method_setImplementation(method, (IMP)CZFNPDiagSetNowPlayingInfo);
+                if (replaced && replaced != (IMP)CZFNPDiagSetNowPlayingInfo) {
+                    gCZFNPDiagOriginalSetInfo = replaced;
+                    gCZFNPDiagInfoHookInstalled = YES;
+                    infoStatus = @"installed";
+                } else {
+                    method_setImplementation(method, previous);
+                    gCZFNPDiagOriginalSetInfo = NULL;
+                    infoStatus = @"install_failed";
+                }
+            } else {
+                infoStatus = @"already_hooked_or_no_original";
+            }
+        } else if (method) {
+            infoStatus = @"signature_mismatch";
+        }
+    } else if (gCZFNPDiagInfoHookInstalled) {
+        infoStatus = @"installed";
+    }
+
+    if (remoteClass && !gCZFNPDiagRemoteHookInstalled) {
+        SEL accessor = sel_registerName("sharedCommandCenter");
+        Method method = class_getClassMethod(remoteClass, accessor);
+        if (CZFNPDiagMethodShape(method, 2, '@')) {
+            IMP previous = method_getImplementation(method);
+            if (previous && previous != (IMP)CZFNPDiagSharedRemoteCommandCenter) {
+                gCZFNPDiagOriginalRemoteCenter = previous;
+                IMP replaced = method_setImplementation(method, (IMP)CZFNPDiagSharedRemoteCommandCenter);
+                if (replaced && replaced != (IMP)CZFNPDiagSharedRemoteCommandCenter) {
+                    gCZFNPDiagOriginalRemoteCenter = replaced;
+                    gCZFNPDiagRemoteHookInstalled = YES;
+                    remoteStatus = @"installed";
+                } else {
+                    method_setImplementation(method, previous);
+                    gCZFNPDiagOriginalRemoteCenter = NULL;
+                    remoteStatus = @"install_failed";
+                }
+            } else {
+                remoteStatus = @"already_hooked_or_no_original";
+            }
+        } else if (method) {
+            remoteStatus = @"signature_mismatch";
+        }
+    } else if (gCZFNPDiagRemoteHookInstalled) {
+        remoteStatus = @"installed";
+    }
+    os_unfair_lock_unlock(&gCZFNPDiagLock);
+
+    CZFNPDiagEmit([NSString stringWithFormat:@"event=hook_status source=%@ info_setter=%@ remote_center_accessor=%@ remote_events=not_observed",
+                   CZFNPDiagSafeToken(source), infoStatus, remoteStatus]);
+}
+
+static void CZFNPDiagImageAdded(const struct mach_header *header, intptr_t slide) {
+    (void)slide;
+    const char *imagePath = NULL;
+    uint32_t imageCount = _dyld_image_count();
+    for (uint32_t i = 0; i < imageCount; i++) {
+        if (_dyld_get_image_header(i) == header) {
+            imagePath = _dyld_get_image_name(i);
+            break;
+        }
+    }
+    if (imagePath && strstr(imagePath, "/MediaPlayer.framework/MediaPlayer")) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CZFNPDiagInstallHooks(@"media_player_image_added");
+        });
+    }
+}
+
+static void CZFNPDiagStart(void) {
+    if (gCZFNPDiagStarted) return;
+    gCZFNPDiagStarted = YES;
+    gCZFNPDiagQueue = dispatch_queue_create("com.livecontainer.nowplaying-diagnostics", DISPATCH_QUEUE_SERIAL);
+    NSDictionary *guestInfo = NSUserDefaults.guestAppInfo;
+    if (!guestInfo) {
+        CZFNPDiagEmit(@"event=skip reason=no_guest_context");
+        return;
+    }
+    BOOL lateInjection = [guestInfo[@"dontInjectTweakLoader"] boolValue];
+    CZFNPDiagEmit([NSString stringWithFormat:@"event=started injection_timing=%@ coverage=MPNowPlayingInfoCenter_setter_and_remote_center_accessor_only",
+                   lateInjection ? @"late_possible" : @"normal"]);
+    CZFNPDiagInstallHooks(@"tweakloader_constructor");
+    // Do not load MediaPlayer or create a Now Playing center just for diagnosis.
+    // Retry only if the app later loads the public MediaPlayer framework.
+    _dyld_register_func_for_add_image(CZFNPDiagImageAdded);
+}
 
 static NSString *loadTweakAtURL(NSURL *url) {
     NSString *tweakPath = url.path;
@@ -109,6 +353,7 @@ static void CZFDockGestureInstall(void);
 
  __attribute__((constructor))
 static void TweakLoaderConstructor() {
+    CZFNPDiagStart();
     const char *tweakFolderC = getenv("LC_GLOBAL_TWEAKS_FOLDER");
     NSString *globalTweakFolder = @(tweakFolderC);
     unsetenv("LC_GLOBAL_TWEAKS_FOLDER");
