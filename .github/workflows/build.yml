@@ -9,6 +9,7 @@ on:
         description: Create a nightly release
         type: boolean
         required: false
+        default: false
 
 jobs:
   build:
@@ -23,7 +24,6 @@ jobs:
       scheme: ${{ steps.scheme.outputs.scheme }}
       archive_path: ${{ env.archive_path }}
       artifact: ${{ env.scheme }}.ipa
-      artifact2: ${{ env.scheme }}+SideStore.ipa
       new_version: ${{ steps.bump-version.outputs.new_version }}
       old_version: ${{ steps.bump-version.outputs.old_version }}
     steps:
@@ -210,12 +210,6 @@ jobs:
         with:
           name: ${{ env.scheme }}.ipa
           path: ${{ env.scheme }}.ipa
-      
-      - name: Upload LiveContainer+SideStore
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.scheme }}+SideStore.ipa
-          path: ${{ env.scheme }}+SideStore.ipa
 
       # 把升版改动推回 main（3.8.410 起）：只在推 main 时跑；
       # [skip ci] + GITHUB_TOKEN 推的不触发新构建，不会死循环。
@@ -250,10 +244,6 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build.outputs.artifact }}
-      - name: Download a Build Artifact2
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build.outputs.artifact2 }}
       - name: Get Commit Info
         id: commit_info
         run: |
@@ -261,26 +251,7 @@ jobs:
           COMMIT_MSG=$(git log -1 --pretty=%s)
           echo "COMMIT_SHA=$COMMIT_SHA" >> $GITHUB_ENV
           echo "COMMIT_MSG=$COMMIT_MSG" >> $GITHUB_ENV
-      - name: Sync bumped version into plist
-        env:
-          OLD_VERSION: ${{ needs.build.outputs.old_version }}
-          NEW_VERSION: ${{ needs.build.outputs.new_version }}
-        run: |
-          # build 作业已把版本升到 NEW_VERSION 并推回 main；这里的
-          # checkout 还是触发提交（旧版本），update_json.py 读本地
-          # plist 写版本号，先把 plist 改成新版本才写得对。
-          [ -n "$OLD_VERSION" ] && [ -n "$NEW_VERSION" ] || { echo "missing version outputs from build job"; exit 1; }
-          sed -i "s/$OLD_VERSION/$NEW_VERSION/g" LiveContainer/Info.plist
-          grep -A1 CFBundleShortVersionString LiveContainer/Info.plist | tail -1
-      - name: Update AltStore source
-        id: update_source
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NIGHTLY_LINK: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
-          commit_sha: ${{ env.COMMIT_SHA }}
-          commit_msg: ${{ env.COMMIT_MSG }}
-        run: |
-          python .github/update_json.py
+          echo "commit_msg=$COMMIT_MSG" >> $GITHUB_OUTPUT
       - name: Nightly Release
         uses: andelf/nightly-release@5834076edc55cc05975561c9722043f072ac5c26
         env:
@@ -289,14 +260,13 @@ jobs:
           tag_name: update
           body: |
             **Commit:** [${{ github.sha }}](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
-            **Message:** ${{ github.event.head_commit.message }}
+            **Message:** ${{ steps.commit_info.outputs.commit_msg }}
             
             This is an update release [created automatically with GitHub Actions workflow](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}).
           files: |
             ${{ needs.build.outputs.artifact }}
-            ${{ needs.build.outputs.artifact2 }}
-            .github/apps_nightly.json
       - name: Update apps.json in Release 1.0
+        if: false
         uses: softprops/action-gh-release@v3
         with:
           tag_name: "1.0"
