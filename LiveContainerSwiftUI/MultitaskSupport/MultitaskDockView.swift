@@ -1057,9 +1057,10 @@ extension Notification.Name {
             view.layer.removeAllAnimations()
             view.isHidden = true
             view.transform = .identity
-            let origFrame = view.frame
             let pipManager = PiPManager.shared!
+            let origFrame: CGRect
             if let decoratedVC = view._viewDelegate(), pipManager.isPiP(withDecoratedVC: decoratedVC) {
+                origFrame = view.frame
                 pipManager.stopPiP()
                 // 3.8.900（L570-3）：画中画分支也要同步取消隐藏——
                 // 上面刚把 hidden 置 YES，恢复只靠 WillStop 回调里
@@ -1076,6 +1077,13 @@ extension Notification.Name {
                 // 插回内容同一行为。非画中画分支一字不动。
                 view.isHidden = false
             } else {
+                if isMaximized, let hostView = view.superview, !hostView.bounds.isEmpty {
+                    origFrame = hostView.bounds
+                } else {
+                    origFrame = view.frame
+                }
+                // 全屏恢复以宿主容器尺寸为准，避免把最小化后残留的异常 frame 原样带回。
+                view.frame = origFrame
                 view.transform = CGAffineTransform(scaleX: 0.1, y: 0.1)
                 view.isHidden = false
                 let smaller = min(view.frame.size.width, view.frame.size.height)
