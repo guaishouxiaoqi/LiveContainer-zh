@@ -57,10 +57,12 @@ static const char kCZFAppearanceDrivenKey;
 - (CGSize)czfSanitizedSmallSizeWithMaxFrame:(CGRect)maxFrame;
 // 3.8.794（第一百二十版）：客场景视图与内容容器的层级显式定序（定义在 setupDecoratedView 下方）。
 - (void)czfAssertGuestViewAboveContentContainer;
-// 第一百六十七版：启动加载遮罩（原 3.8.587 BLACKLAUNCH-1）整套
-// 移除——用户 2026-12-05 亲令去掉「正在启动」显示、客 App 页面
-// 直接出来。遮罩本就 userInteractionEnabled=NO、不拦触摸、无
-// 任何功能职责，移除纯视觉；启动时序与场景逻辑一字未动。
+// 新建 Guest 首帧前的加载状态；首个 settings 更新后撤下，启动失败、
+// 退出或 8 秒兜底时也会撤下。纯视觉且不拦触摸；已有窗口恢复不显示。
+@property(nonatomic, strong) UIView *czfLoadingOverlay;
+@property(nonatomic) BOOL czfHideLoadingOnNextSettingsUpdate;
+- (void)czfShowLoadingOverlay;
+- (void)czfHideLoadingOverlay;
 // 3.8.789：标题栏上方那一截（拉满到顶时盖住状态栏区），高度
 // 由 czfStripHeightConstraint 管，只在「最大化 + 顶部栏 + 栏
 // 可见」时为安全区顶距，其余恒 0/隐藏。
@@ -537,6 +539,8 @@ static const char kCZFAppearanceDrivenKey;
 
     [defaults addObserver:self forKeyPath:@"LCMultitaskBottomWindowBar" options:NSKeyValueObservingOptionNew context:NULL];
     [self updateOriginalFrame];
+    // 新建窗口首帧前用轻模糊状态卡片遮住空画面；带回已有窗口不会重建此控制器。
+    [self czfShowLoadingOverlay];
 }
 
 // 3.8.794（第一百二十版）：白屏层级定序——客场景视图必须在内容
@@ -1067,6 +1071,9 @@ static const char kCZFAppearanceDrivenKey;
     if ([[PiPManager shared] isPiPWithDecoratedVC:self]) {
         [[PiPManager shared] stopPiP];
     }
+    // 首个 settings 更新前 Guest 就退出时，先撤下卡片，避免盖住“已终止”文案。
+    self.czfHideLoadingOnNextSettingsUpdate = NO;
+    [self czfHideLoadingOverlay];
     BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
     BOOL isManual = _isAppTerminationRequested;
     if(isManual || skipTerminationScreen) {
@@ -1120,6 +1127,7 @@ static const char kCZFAppearanceDrivenKey;
         void (^handler)(NSNumber *, NSError *) = self.pidAvailableHandler;
         self.pidAvailableHandler = nil;
         if(error) {
+            [self czfHideLoadingOverlay];
             [vc appTerminationCleanUp];
             // 初始化失败也要把 PID/错误回给等待方（scene 路径同款）：
             // 原来只弹 alert 不回调，runApp 的 continuation 永不恢复，
@@ -1140,6 +1148,8 @@ static const char kCZFAppearanceDrivenKey;
             // 刷新 originalFrame，后续场景更新都以此为准
             [self czfApplySavedWindowStateIfNeeded];
             [self updateOriginalFrame];
+            // 初始化成功后等待首次 settings 更新：Guest 内容会随这次更新显示。
+            self.czfHideLoadingOnNextSettingsUpdate = YES;
             if (handler) {
                 handler(@(self.pid), nil);
             }
@@ -1160,6 +1170,10 @@ static const char kCZFAppearanceDrivenKey;
 }
 
 - (void)appSceneVC:(AppSceneViewController*)vc didUpdateFromSettings:(UIMutableApplicationSceneSettings *)baseSettings transitionContext:(id)newContext lifecycleActionType:(uint32_t)actionType {
+    if (self.czfHideLoadingOnNextSettingsUpdate) {
+        self.czfHideLoadingOnNextSettingsUpdate = NO;
+        [self czfHideLoadingOverlay];
+    }
     [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
         settings.userInterfaceStyle = baseSettings.userInterfaceStyle;
         settings.interfaceOrientation = baseSettings.interfaceOrientation;
@@ -1570,6 +1584,103 @@ static const char kCZFAppearanceDrivenKey;
         s = CGSizeMake(isLandscape ? 480 : 320, (isLandscape ? 320 : 480) + 44);
     }
     return s;
+}
+
+// 新建 Guest 首帧前的轻模糊加载状态。沿用原有触发/撤除时序，
+// 只把纯色遮罩改成居中的半透明状态卡片；不拦截窗口操作。
+- (void)czfShowLoadingOverlay {
+    if (self.czfLoadingOverlay) return;
+
+    UIView *overlay = [[UIView alloc] init];
+    overlay.translatesAutoresizingMaskIntoConstraints = NO;
+    overlay.userInteractionEnabled = NO;
+    overlay.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:0.24];
+
+    UIVisualEffectView *backdrop = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    backdrop.translatesAutoresizingMaskIntoConstraints = NO;
+    [overlay addSubview:backdrop];
+
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.94];
+    card.layer.cornerRadius = 22.0;
+    card.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
+    card.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.28].CGColor;
+    card.layer.shadowColor = UIColor.blackColor.CGColor;
+    card.layer.shadowOpacity = 0.12;
+    card.layer.shadowRadius = 20.0;
+    card.layer.shadowOffset = CGSizeMake(0, 8.0);
+    [overlay addSubview:card];
+
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    spinner.color = self.view.tintColor;
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [spinner startAnimating];
+
+    UILabel *titleLabel = [[UILabel alloc] init];
+    titleLabel.text = @"正在启动…";
+    titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    titleLabel.textColor = UIColor.labelColor;
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.adjustsFontForContentSizeCategory = YES;
+    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *detailLabel = [[UILabel alloc] init];
+    detailLabel.text = @"正在准备应用环境";
+    detailLabel.font = [UIFont systemFontOfSize:13.0];
+    detailLabel.textColor = UIColor.secondaryLabelColor;
+    detailLabel.textAlignment = NSTextAlignmentCenter;
+    detailLabel.adjustsFontForContentSizeCategory = YES;
+    detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[spinner, titleLabel, detailLabel]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 8.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:stack];
+
+    [self.view addSubview:overlay];
+    self.czfLoadingOverlay = overlay;
+    overlay.alpha = 0.0;
+    [NSLayoutConstraint activateConstraints:@[
+        [overlay.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [overlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [overlay.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [overlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [backdrop.leadingAnchor constraintEqualToAnchor:overlay.leadingAnchor],
+        [backdrop.trailingAnchor constraintEqualToAnchor:overlay.trailingAnchor],
+        [backdrop.topAnchor constraintEqualToAnchor:overlay.topAnchor],
+        [backdrop.bottomAnchor constraintEqualToAnchor:overlay.bottomAnchor],
+        [card.centerXAnchor constraintEqualToAnchor:overlay.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:overlay.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:236.0],
+        [stack.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:22.0],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-22.0],
+        [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:card.leadingAnchor constant:20.0],
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:card.trailingAnchor constant:-20.0]
+    ]];
+    [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        overlay.alpha = 1.0;
+    } completion:nil];
+
+    // 8 秒安全兜底：即使初始化回调异常，状态也不会永久遮住内容。
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf czfHideLoadingOverlay];
+    });
+}
+
+- (void)czfHideLoadingOverlay {
+    UIView *overlay = self.czfLoadingOverlay;
+    if (!overlay) return;
+    self.czfLoadingOverlay = nil;
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        overlay.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        [overlay removeFromSuperview];
+    }];
 }
 
 - (void)updateOriginalFrame {
