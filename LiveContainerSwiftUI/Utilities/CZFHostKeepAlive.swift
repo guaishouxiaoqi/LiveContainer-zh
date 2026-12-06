@@ -27,6 +27,9 @@ final class CZFHostKeepAlive {
     private var player: AVAudioPlayer?
     private var watchdog: Timer?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    // The host and a normally dlopen'ed guest share the process audio session.
+    // Track whether this host helper activated it before deactivating it.
+    private var didActivateAudioSession = false
     private var isBackgrounded = false
     private var installed = false
     // 3.8.498（L17）：block 观察者返的 token 必须留住——
@@ -200,6 +203,7 @@ final class CZFHostKeepAlive {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, options: .mixWithOthers)
             try session.setActive(true)
+            didActivateAudioSession = true
             if player == nil {
                 player = try AVAudioPlayer(data: CZFHostKeepAlive.silentWAVData())
                 player?.numberOfLoops = -1
@@ -235,7 +239,10 @@ final class CZFHostKeepAlive {
         watchdog?.invalidate()
         watchdog = nil
         player?.pause()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if didActivateAudioSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            didActivateAudioSession = false
+        }
         endBackgroundTask()
     }
 
