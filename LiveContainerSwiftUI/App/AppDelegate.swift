@@ -151,7 +151,9 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
     func sceneDidEnterBackground(_ scene: UIScene) {
         // PiP can start before the host finishes backgrounding; keep only its
         // protected Guest scene foregrounded after the host transition too.
-        PiPManager.shared?.czfReassertGuestForegroundForPiP()
+        if #available(iOS 16.0, *) {
+            PiPManager.shared?.czfReassertGuestForegroundForPiP()
+        }
     }
 }
 
@@ -190,4 +192,3 @@ public class ViewAppIntentHandler: NSObject, ViewAppIntentHandling
         completion(INObjectCollection(items:[]), nil)
     }
 }
-
