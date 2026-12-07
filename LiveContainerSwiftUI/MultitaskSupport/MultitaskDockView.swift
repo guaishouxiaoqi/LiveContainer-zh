@@ -6677,38 +6677,58 @@ private struct RunningAppsStripView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    // 3.8.365：按钮间距 12→8（用户 15:34 截图圈出
-                    // 收起/最小化/放大/关闭全部之间太空）。
-                    HStack(spacing: 8) {
-                        minimizeAllStripButton
-                        collapseStripButton
-                        maximizeStripButton
-                        closeAllStripButton
-                        // 分隔线定死 64 高（46 图标+4 间距+约
-                        // 14 文字行高）：原来 50 比图标+文字矮
-                        // 一截看着断开；改随内容撑满后高度成环
-                        // 形依赖，横滑条把整条撑到约 200 高
-                        // （用户点名“这么大”的根因），定死即破环
-                        Divider()
-                            .frame(height: 64)
-                        ForEach(dockManager.apps) { runningApp in
-                            runningAppItem(runningApp)
+                ScrollViewReader { proxy in
+                    VStack(spacing: 0) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            // 3.8.365：按钮间距 12→8（用户 15:34 截图圈出
+                            // 收起/最小化/放大/关闭全部之间太空）。
+                            HStack(spacing: 8) {
+                                minimizeAllStripButton
+                                collapseStripButton
+                                maximizeStripButton
+                                closeAllStripButton
+                                // 分隔线定死 64 高（46 图标+4 间距+约
+                                // 14 文字行高）：原来 50 比图标+文字矮
+                                // 一截看着断开；改随内容撑满后高度成环
+                                // 形依赖，横滑条把整条撑到约 200 高
+                                // （用户点名“这么大”的根因），定死即破环
+                                Divider()
+                                    .frame(height: 64)
+                                ForEach(dockManager.apps) { runningApp in
+                                    runningAppItem(runningApp)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .id("czfRunningAppsStripContent")
+                        }
+                        // 面板各自的打开计数变化时，将共用运行栏复位到最左。
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onChange(of: dockManager.czfAppPanelOpenCounter) { _ in
+                            proxy.scrollTo("czfRunningAppsStripContent", anchor: .leading)
+                        }
+                        .onChange(of: dockManager.czfSourcesPanelOpenCounter) { _ in
+                            proxy.scrollTo("czfRunningAppsStripContent", anchor: .leading)
+                        }
+                        if dockManager.apps.count > 1 {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.left.arrow.right")
+                                Text("左右滑动查看更多运行中的 App")
+                                    .lineLimit(1)
+                            }
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 2)
+                            .padding(.bottom, 4)
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
                 }
-                // 横滑条锁死内容高：不锁的话高度一含糊就
-                // 跟着面板往上撑（与分隔线是同一类毛病）
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        // 两态同高：没运行 App 是均分 HStack、有运行 App
-        // 是横滑 ScrollView，量出来都是 46 图标+4 间距+
-        // caption2 一行+上下各 6 ≈ 75；下限钉 78，两态
-        // 一分不差，列表不跟着伸缩；只钉下限，大字号
-        // 下内容长高仍能撑开，不裁字
+        // 最小高度钉 78pt：按钮态和运行栏态有共同底线；运行
+        // App 超过 1 个时另加一行横滑提示，随内容自然增高；
+        // 大字号也可继续撑开，不裁字。
         .frame(minHeight: 78)
         .modifier { content in
             // 3.8.289：运行条玻璃（样板图同款；App 面板共用
