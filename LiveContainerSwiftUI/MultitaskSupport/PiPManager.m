@@ -238,6 +238,18 @@ static PiPManager* sharedInstance = nil;
     self.displayingVC.shouldIgnoreSceneUpdates = YES;
 }
 
+- (void)czfReassertGuestForegroundForPiP {
+    AVPictureInPictureController *controller = self.pipController;
+    AppSceneViewController *vc = self.displayingVC;
+    if (!controller || controller != self.czfProtectedPiPController ||
+        vc != self.czfProtectedPiPVC ||
+        (!controller.isPictureInPictureActive && !self.czfPiPStartRequestSent)) {
+        return;
+    }
+    // Host backgrounding may update the hosted Guest scene after WillStart.
+    // Reuse the existing PiP path that keeps that scene foregrounded.
+    [vc setBackgroundNotificationEnabled:NO];
+}
 
 
 - (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
@@ -247,6 +259,7 @@ static PiPManager* sharedInstance = nil;
             self.czfPendingPiPVC = nil;
         }
     }
+    [self czfReassertGuestForegroundForPiP];
 }
 
 - (void)pictureInPictureControllerWillStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
