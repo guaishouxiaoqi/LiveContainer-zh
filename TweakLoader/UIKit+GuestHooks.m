@@ -1,6 +1,8 @@
 @import UIKit;
 #import "LCSharedUtils.h"
 #import "UIKitPrivate.h"
+#import <AVKit/AVKit.h>
+#import <objc/runtime.h>
 #import "../LiveContainer/utils.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
@@ -254,9 +256,59 @@ static void CZFMTDeliverLegacyActivationIfNeeded(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:app];
 }
 
+@interface AVPictureInPictureController (CZFGuestPiPBlock)
++ (BOOL)czf_guest_isPictureInPictureSupported;
+- (void)czf_guest_startPictureInPicture;
+- (void)czf_guest_setCanStartPictureInPictureAutomaticallyFromInline:(BOOL)canStart;
+@end
+
+@implementation AVPictureInPictureController (CZFGuestPiPBlock)
++ (BOOL)czf_guest_isPictureInPictureSupported {
+    return NO;
+}
+
+- (void)czf_guest_startPictureInPicture {
+}
+
+- (void)czf_guest_setCanStartPictureInPictureAutomaticallyFromInline:(BOOL)canStart {
+    (void)canStart;
+}
+@end
+
+// 在目标类/元类上覆盖：selector 若继承自父类，只新增本地实现，不交换父类 IMP。
+static void CZFOverrideGuestPiPClassMethod(Class targetClass, SEL selector, SEL replacementSelector) {
+    Method originalMethod = class_getClassMethod(targetClass, selector);
+    Method replacementMethod = class_getClassMethod(targetClass, replacementSelector);
+    if (originalMethod && replacementMethod) {
+        class_replaceMethod(object_getClass(targetClass), selector,
+            method_getImplementation(replacementMethod), method_getTypeEncoding(originalMethod));
+    }
+}
+
+static void CZFOverrideGuestPiPInstanceMethod(Class targetClass, SEL selector, SEL replacementSelector) {
+    Method originalMethod = class_getInstanceMethod(targetClass, selector);
+    Method replacementMethod = class_getInstanceMethod(targetClass, replacementSelector);
+    if (originalMethod && replacementMethod) {
+        class_replaceMethod(targetClass, selector,
+            method_getImplementation(replacementMethod), method_getTypeEncoding(originalMethod));
+    }
+}
+
+static void CZFInstallGuestPiPBlock(void) {
+    Class controllerClass = AVPictureInPictureController.class;
+    if (!controllerClass) return;
+
+    CZFOverrideGuestPiPClassMethod(controllerClass, @selector(isPictureInPictureSupported), @selector(czf_guest_isPictureInPictureSupported));
+    CZFOverrideGuestPiPInstanceMethod(controllerClass, @selector(startPictureInPicture), @selector(czf_guest_startPictureInPicture));
+    CZFOverrideGuestPiPInstanceMethod(controllerClass, @selector(setCanStartPictureInPictureAutomaticallyFromInline:), @selector(czf_guest_setCanStartPictureInPictureAutomaticallyFromInline:));
+}
+
 __attribute__((constructor))
 static void UIKitGuestHooksInit() {
     if(!NSUserDefaults.lcGuestAppId) return;
+    if ([NSUserDefaults.guestAppInfo[@"disableGuestPictureInPicture"] boolValue]) {
+        CZFInstallGuestPiPBlock();
+    }
     // 第一百五十一版：注入当刻先试装一次网页加载钩子
     // （补名垫片）；此刻客 bundle 通常还没加载、WKWeb-
     // View 类多半不在，取不到类即空转，等 setDelegate/

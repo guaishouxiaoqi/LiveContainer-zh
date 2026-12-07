@@ -6721,6 +6721,52 @@
         }
       }
     },
+    "lc.appSettings.disableGuestPictureInPicture": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disable Guest App PiP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁用此 App 自带的画中画"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用此 App 自帶的子母畫面"
+          }
+        }
+      }
+    },
+    "lc.appSettings.disableGuestPictureInPictureDesc": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only blocks this Guest App’s own system PiP; LiveContainer’s whole-window PiP is unaffected. Restart the Guest App for changes to take effect. When enabled, all system PiP in this App is blocked, including video calls. This may not work if TweakLoader is not injected or loaded, or if the App bypasses the system PiP controller."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅拦截此 Guest App 自己调用的系统画中画，不影响 LiveContainer 整窗 PiP。更改后重开 Guest 生效。启用后会禁用此 App 的所有系统 PiP（包括视频通话）；若 TweakLoader 未注入或未加载，或 App 绕过系统 PiP 控制器，则可能无效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅攔截此 Guest App 自行呼叫的系統子母畫面，不影響 LiveContainer 整個視窗的 PiP。變更後請重新開啟 Guest 才會生效。啟用後會停用此 App 的所有系統 PiP（包括視訊通話）；若 TweakLoader 未注入或未載入，或 App 繞過系統 PiP 控制器，則可能無效。"
+          }
+        }
+      }
+    },
     "lc.appSettings.dontInjectTweakLoader": {
       "extractionState": "manual",
       "localizations": {

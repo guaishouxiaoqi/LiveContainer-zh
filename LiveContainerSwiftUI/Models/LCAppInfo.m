@@ -1184,6 +1184,15 @@ static UIImage *CZFFallbackIconFromBundleContents(NSString *bundlePath, NSDictio
     [self save];
 }
 
+- (bool)disableGuestPictureInPicture {
+    return [_info[@"disableGuestPictureInPicture"] boolValue];
+}
+
+- (void)setDisableGuestPictureInPicture:(bool)disableGuestPictureInPicture {
+    _info[@"disableGuestPictureInPicture"] = @(disableGuestPictureInPicture);
+    [self save];
+}
+
 - (LCOrientationLock)orientationLock {
     return (LCOrientationLock) [((NSNumber*) _info[@"LCOrientationLock"]) intValue];
 }

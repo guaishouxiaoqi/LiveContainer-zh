@@ -1081,6 +1081,15 @@ struct LCAppSettingsView: View {
                             Text("lc.appSettings.fixBackgroundTaskIdentifiers".loc)
                         }
                     }
+                    Toggle(isOn: $model.uiDisableGuestPictureInPicture) {
+                        HStack {
+                            LCSettingsIcon(systemName: "pip", color: .blue)
+                            Text("lc.appSettings.disableGuestPictureInPicture".loc)
+                        }
+                    }
+                    Text("lc.appSettings.disableGuestPictureInPictureDesc".loc)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Toggle(isOn: $model.uiUseLCBundleId) {
                         HStack {
                             LCSettingsIcon(systemName: "app.badge", color: LCThemeColor.accent)
