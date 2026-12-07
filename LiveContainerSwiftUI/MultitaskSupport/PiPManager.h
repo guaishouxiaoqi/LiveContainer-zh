@@ -16,6 +16,8 @@ API_AVAILABLE(ios(16.0))
 @property (nonatomic, readonly) bool isPiP;
 - (BOOL)isPiPWithVC:(AppSceneViewController*)vc;
 - (BOOL)isPiPWithDecoratedVC:(UIViewController*)vc;
+// 普通最小化须避开此 Guest 的 PiP 待启动、运行及停止过渡。
+- (BOOL)czfShouldProtectMinimizeForVC:(AppSceneViewController *)vc;
 - (void)stopPiP;
 - (void)startPiPWithVC:(AppSceneViewController*)vc;
 // 3.8.900（L601-B#1）：客退出时定向作废待发中的 PiP 启动。

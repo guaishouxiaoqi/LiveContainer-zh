@@ -843,6 +843,9 @@ static const char kCZFAppearanceDrivenKey;
     NSLog(@"[CZF-TitleBar] minimizeWindow hidden=%d maxAnim=%d pipAnim=%d", (int)self.view.hidden, (int)self.czfMaximizeAnimating, (int)self.czfPiPMinimizeAnimating);
     // P0 hitTest 诊断（3.8.676）：同一句再写进文件日志。
     [CZFHitTestLog czfHitTestLogLine:[NSString stringWithFormat:@"[CZF-TitleBar] minimizeWindow hidden=%d maxAnim=%d pipAnim=%d caller=%@", (int)self.view.hidden, (int)self.czfMaximizeAnimating, (int)self.czfPiPMinimizeAnimating, [self czfTitleBarCallerStack]]];
+    // PiP 的待启动期 active 仍为 NO；不能在普通最小化里驱动 Guest
+    // disappearance。只保护当前 Guest，其他窗口的最小化不受影响。
+    if ([[PiPManager shared] czfShouldProtectMinimizeForVC:self.appSceneVC]) return;
     if (self.view.hidden) return;
     // 最小化先收键盘：只藏窗口视图收不掉键盘——键盘窗口
     // 不随本视图隐藏而消失，游客切最小化后键盘会继续盖在
@@ -869,6 +872,13 @@ static const char kCZFAppearanceDrivenKey;
         // 场景仍前台（看着像窗口没了，实际还在前台占位）。
         // finished 仅用于区分是否跑完，不再决定落不落态。
         (void)finished;
+        // 普通淡出开始后才收到 PiP 请求时也不能落普通最小化；若
+        // PiP 淡出已接管，前面的动画序号检查会先让旧完成回调失效。
+        if ([[PiPManager shared] czfShouldProtectMinimizeForVC:self.appSceneVC]) {
+            self.view.alpha = 1;
+            self.view.transform = CGAffineTransformIdentity;
+            return;
+        }
         self.view.hidden = YES;
         self.view.transform = CGAffineTransformIdentity;
         [self.view.superview sendSubviewToBack:self.view];

@@ -25,6 +25,12 @@ API_AVAILABLE(ios(16.0))
 // 够不到待发启动）；序号让迟到的块自废，目标让退出回调能定向作废。
 @property(nonatomic) NSInteger czfPendingPiPStartSeq;
 @property(nonatomic, weak) AppSceneViewController *czfPendingPiPVC;
+// 单个会话从建 controller 到 DidStop/失败都保护所属 Guest；单独记
+// controller 和序号，避免旧会话迟到的回调清掉新会话的保护。
+@property(nonatomic, weak) AVPictureInPictureController *czfProtectedPiPController;
+@property(nonatomic, weak) AppSceneViewController *czfProtectedPiPVC;
+@property(nonatomic) NSInteger czfProtectedPiPSeq;
+@property(nonatomic) BOOL czfPiPStartRequestSent;
 @end
 
 
@@ -52,6 +58,22 @@ static PiPManager* sharedInstance = nil;
 
 - (BOOL)isPiPWithDecoratedVC:(UIViewController*)vc {
     return self.pipController.isPictureInPictureActive && self.displayingDecoratedVC == vc;
+}
+
+- (BOOL)czfShouldProtectMinimizeForVC:(AppSceneViewController *)vc {
+    if (!vc) return NO;
+    return self.czfPendingPiPVC == vc || self.czfProtectedPiPVC == vc ||
+           [self isPiPWithVC:vc];
+}
+
+- (void)czfFinishProtectedPiPSession:(AVPictureInPictureController *)controller {
+    if (!controller || controller != self.czfProtectedPiPController) return;
+    if (self.czfProtectedPiPSeq == self.czfPendingPiPStartSeq) {
+        self.czfPendingPiPVC = nil;
+    }
+    self.czfProtectedPiPController = nil;
+    self.czfProtectedPiPVC = nil;
+    self.czfPiPStartRequestSent = NO;
 }
 
 - (instancetype)init {
@@ -89,6 +111,10 @@ static PiPManager* sharedInstance = nil;
         }
         AVPictureInPictureControllerContentSource* contentSource =  [[AVPictureInPictureControllerContentSource alloc] initWithActiveVideoCallSourceView:vc.view contentViewController:self.pipVideoCallViewController];
         self.pipController = [[AVPictureInPictureController alloc] initWithContentSource:contentSource];
+        self.czfProtectedPiPController = self.pipController;
+        self.czfProtectedPiPVC = vc;
+        self.czfProtectedPiPSeq = czfSeq;
+        self.czfPiPStartRequestSent = NO;
         self.pipController.canStartPictureInPictureAutomaticallyFromInline = YES;
         self.pipController.delegate = self;
         [self.pipController setValue:@1 forKey:@"controlsStyle"];
@@ -99,7 +125,11 @@ static PiPManager* sharedInstance = nil;
             // 但 0.6 秒延时后 pid 早已落位，误拦面极小，点 PiP 重试即可。
             if (czfSeq != self.czfPendingPiPStartSeq) return;
             AppSceneViewController *czfVC = self.displayingVC;
-            if (!czfVC || !czfVC.view.window || !czfVC.isAppRunning) return;
+            if (!czfVC || !czfVC.view.window || !czfVC.isAppRunning) {
+                [self czfFinishProtectedPiPSession:self.pipController];
+                return;
+            }
+            self.czfPiPStartRequestSent = YES;
             [self.pipController startPictureInPicture];
         });
     });
@@ -112,6 +142,11 @@ static PiPManager* sharedInstance = nil;
     // 拦不住内层块，不加序号它照样弹出来。
     self.czfPendingPiPStartSeq += 1;
     self.czfPendingPiPVC = nil;
+    // 尚未向 AVKit 发启动请求时不会有 DidStop 回调，直接清除；
+    // 已发请求的会话则保留到停止或失败回调完成。
+    if (!self.czfPiPStartRequestSent) {
+        [self czfFinishProtectedPiPSession:self.czfProtectedPiPController];
+    }
     // C2：同步清残留标志，不再全靠异步 WillStop 回调——
     // 回调漏掉时标志永久残留，此后全部场景更新被丢。
     // WillStop 到时还会再清一次，幂等。
@@ -127,6 +162,9 @@ static PiPManager* sharedInstance = nil;
     if (vc && self.czfPendingPiPVC == vc) {
         self.czfPendingPiPStartSeq += 1;
         self.czfPendingPiPVC = nil;
+        if (!self.czfPiPStartRequestSent && self.czfProtectedPiPVC == vc) {
+            [self czfFinishProtectedPiPSession:self.czfProtectedPiPController];
+        }
     }
 }
 
@@ -167,6 +205,15 @@ static PiPManager* sharedInstance = nil;
     // 晚到一步就直接放弃，PiP 本来也已没了。observeValue
     // 同款守空（L15）。
     if (!self.displayingVC) return;
+    // AVKit 也可能自动从 inline 启动一个已停止的 controller；
+    // 这条路没有 startPiPWithVC 的待发状态，在 WillStart 补记。
+    if (self.czfProtectedPiPController != pictureInPictureController) {
+        self.czfProtectedPiPController = pictureInPictureController;
+        self.czfProtectedPiPVC = self.displayingVC;
+        self.czfProtectedPiPSeq = self.czfPendingPiPVC == self.displayingVC
+            ? self.czfPendingPiPStartSeq : NSIntegerMin;
+    }
+    self.czfPiPStartRequestSent = YES;
     [self.displayingDecoratedVC minimizeWindowPiP];
     if(self.displayingVC.usesHostingControllerAPI) {
         self.pipVideoCallContentView.frame = CGRectMake(0, 0, self.displayingVC.view.bounds.size.width, self.displayingVC.view.bounds.size.height);
@@ -194,7 +241,12 @@ static PiPManager* sharedInstance = nil;
 
 
 - (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
-    
+    if (pictureInPictureController == self.czfProtectedPiPController) {
+        self.czfPiPStartRequestSent = YES;
+        if (self.czfProtectedPiPSeq == self.czfPendingPiPStartSeq) {
+            self.czfPendingPiPVC = nil;
+        }
+    }
 }
 
 - (void)pictureInPictureControllerWillStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
@@ -227,6 +279,7 @@ static PiPManager* sharedInstance = nil;
     [self.displayingDecoratedVC updateVerticalConstraints];
     
     self.pipVideoCallContentView.transform = CGAffineTransformIdentity;
+    [self czfFinishProtectedPiPSession:pictureInPictureController];
     if([NSUserDefaults.lcSharedDefaults boolForKey:@"LCAutoEndPiP"]) {
         self.pipController = nil;
         self.pipVideoCallViewController = nil;
@@ -255,6 +308,7 @@ static PiPManager* sharedInstance = nil;
     [self.displayingVC.view insertSubview:self.displayingVC.contentView atIndex:0];
     [self.displayingVC setBackgroundNotificationEnabled:true];
     [self.displayingDecoratedVC updateVerticalConstraints];
+    [self czfFinishProtectedPiPSession:pictureInPictureController];
 }
 
 - (void)observeValueForKeyPath:(NSString*)keyPath ofObject:(NSObject*)object change:(NSDictionary<NSString *,id> *) change context:(void *) context {
