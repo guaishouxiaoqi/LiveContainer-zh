@@ -100,8 +100,19 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 			codesignature_command* pcslc = (codesignature_command*)pLoadCommand;
 			m_pCodeSignSegment = pLoadCommand;
 			m_uCodeLength = BO(pcslc->dataoff);
+			if (m_uCodeLength > m_uLength || m_uLength - m_uCodeLength < sizeof(CS_SuperBlob)) {
+				ZLog::Error(">>> Invalid CodeSignature offset in Mach-O slice!\n");
+				return false;
+			}
+			uint64_t signatureEnd = (uint64_t)m_uCodeLength + BO(pcslc->datasize);
+			if (m_uLength >= 7 && (signatureEnd < (uint64_t)m_uLength - 7 || signatureEnd > m_uLength)) {
+				pcslc->datasize = BO(m_uLength - m_uCodeLength);
+			}
 			m_pSignBase = m_pBase + m_uCodeLength;
 			m_uSignLength = ZSign::GetCodeSignatureLength(m_pSignBase);
+			if (m_uSignLength > m_uLength - m_uCodeLength) {
+				m_uSignLength = 0;
+			}
 		}
 		break;
 		}

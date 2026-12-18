@@ -697,10 +697,10 @@ static UIImage *CZFFallbackIconFromBundleContents(NSString *bundlePath, NSDictio
     if (needPatch) {
         __block bool has64bitSlice = NO;
         __block bool isEncrypted = false;
-        NSString *error = LCParseMachO(execPath.UTF8String, false, ^(const char *path, struct mach_header_64 *header, int fd, void* filePtr) {
+        NSString *error = LCParseMachO(execPath.UTF8String, false, ^(const char *path, struct mach_header_64 *header, int fd, void* filePtr, uint64_t sliceSize) {
             if(header->cputype == CPU_TYPE_ARM64) {
                 has64bitSlice |= YES;
-                int patchResult = LCPatchExecSlice(path, header, ![self dontInjectTweakLoader]);
+                int patchResult = LCPatchExecSlice(path, header, sliceSize, ![self dontInjectTweakLoader]);
                 if(patchResult & PATCH_EXEC_RESULT_NO_SPACE_FOR_TWEAKLOADER) {
                     info[@"LCTweakLoaderCantInject"] = @YES;
                     info[@"dontInjectTweakLoader"] = @YES;
@@ -960,12 +960,12 @@ static UIImage *CZFFallbackIconFromBundleContents(NSString *bundlePath, NSDictio
         __block BOOL hasARM64 = NO;
         __block BOOL encrypted = NO;
         __block BOOL mismatch = NO;
-        NSString *error = LCParseMachO(temporaryPath.fileSystemRepresentation, false, ^(const char *slicePath, struct mach_header_64 *header, int fd, void *filePtr) {
+        NSString *error = LCParseMachO(temporaryPath.fileSystemRepresentation, false, ^(const char *slicePath, struct mach_header_64 *header, int fd, void *filePtr, uint64_t sliceSize) {
             if (header->cputype != CPU_TYPE_ARM64) return;
             hasARM64 = YES;
             encrypted |= LCIsMachOEncrypted(header);
             if (!encrypted) {
-                int patchResult = LCPatchExecSlice(path.fileSystemRepresentation, header, false);
+                int patchResult = LCPatchExecSlice(path.fileSystemRepresentation, header, sliceSize, false);
                 mismatch |= (patchResult & (PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH | PATCH_EXEC_RESULT_MISALIGNED_LINKEDIT_STRING_POOL)) != 0;
             }
         });
@@ -1361,7 +1361,7 @@ static UIImage *CZFFallbackIconFromBundleContents(NSString *bundlePath, NSDictio
     } else {
         NSString *execPath = [NSString stringWithFormat:@"%@/%@", _bundlePath, _infoPlist[@"CFBundleExecutable"]];
         __block uint32_t sdkVersion = 0;
-        LCParseMachO(execPath.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+        LCParseMachO(execPath.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t sliceSize) {
             sdkVersion = dyld_get_sdk_version((const struct mach_header *)header);
         });
         // Hardcode spoofed SDK to iOS 11 if lower, as lower causes `Error in compatibility flow` crashes

@@ -1012,12 +1012,12 @@ struct LCTweakFolderView : View {
                 // 取主二进制再打；取不到就不打，导入本身照常成功。
                 if isFramework {
                     if let executableURL = Bundle(url: toPath)?.executableURL {
-                        LCParseMachO((executableURL.path as NSString).utf8String, false) { path, header, _, _ in
+                        LCParseMachO((executableURL.path as NSString).utf8String, false) { path, header, _, _, _ in
                             LCPatchAddRPath(path, header)
                         }
                     }
                 } else {
-                    LCParseMachO((toPath.path as NSString).utf8String, false) { path, header, _, _ in
+                    LCParseMachO((toPath.path as NSString).utf8String, false) { path, header, _, _, _ in
                         LCPatchAddRPath(path, header);
                     }
                 }
