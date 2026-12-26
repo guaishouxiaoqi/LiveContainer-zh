@@ -217,13 +217,13 @@ enum CZFExpiryReminder {
             guard isEnabled else { cancelAll(); return }
             var removeIDs: [String] = []
             var adds: [UNNotificationRequest] = []
-            let minuteOfDay = reminderMinuteOfDay
+            let selectedMinuteOfDay = CZFExpiryReminder.minuteOfDay
             for item in items {
                 let prefix = "CZFExpiry-\(item.bundlePath)-"
                 removeIDs += pending.map(\.identifier).filter { $0.hasPrefix(prefix) }
                 for daysBefore in thresholds {
                     guard let reminderDay = calendar.date(byAdding: .day, value: -daysBefore, to: calendar.startOfDay(for: item.expiryDate)),
-                          let fireDate = calendar.date(bySettingHour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0, of: reminderDay),
+                          let fireDate = calendar.date(bySettingHour: selectedMinuteOfDay / 60, minute: selectedMinuteOfDay % 60, second: 0, of: reminderDay),
                           fireDate > now else { continue }
                     let content = UNMutableNotificationContent()
                     content.title = "签名快到期"
