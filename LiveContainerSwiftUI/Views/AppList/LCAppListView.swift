@@ -3014,6 +3014,8 @@ private struct LCAppListRootView : View, LCAppBannerDelegate, LCAppModelDelegate
             .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
 
             VStack {
+                // 同一轮 body 构建里复用，避免行列表、动画和计数重复筛选。
+                let filteredHiddenAppsForRender = sharedModel.isHiddenAppUnlocked ? filteredHiddenApps : []
                 // 隐藏区（3.8.280）：没人脸识别 = 只留一个 App 行高的
                 // 空白，连“隐藏 App”几个字都不留，不留任何“这里藏了
                 // 东西”的痕迹；长按空白处弹人脸识别，通过后 App 直接
@@ -3022,7 +3024,7 @@ private struct LCAppListRootView : View, LCAppBannerDelegate, LCAppModelDelegate
                 if sharedModel.hiddenApps.count > 0 {
                     if sharedModel.isHiddenAppUnlocked {
                         LazyVStack {
-                            ForEach(filteredHiddenApps, id: \.self) { app in
+                            ForEach(filteredHiddenAppsForRender, id: \.self) { app in
                                 // 3.8.281：隐藏行也走 appRow——多选模式时行首
                                 // 挂勾选圈才能勾上；平时 appRow 的拖拽对隐藏
                                 // 行是死的（commitDragReorder 只认可见 App，
@@ -3033,7 +3035,7 @@ private struct LCAppListRootView : View, LCAppBannerDelegate, LCAppModelDelegate
                         }
                         .padding()
                         .transition(.opacity)
-                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
+                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenAppsForRender)
                     } else {
                         Color.clear
                             .frame(height: LCAppBannerRootView.bannerHeight)
@@ -3044,7 +3046,7 @@ private struct LCAppListRootView : View, LCAppBannerDelegate, LCAppModelDelegate
                     }
                 }
 
-                let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
+                let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenAppsForRender.count : filteredApps.count
                 Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : czfEmptyListTip)
                     .padding(.horizontal)
                     .foregroundStyle(.secondary)
