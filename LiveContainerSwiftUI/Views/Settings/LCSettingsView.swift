@@ -1075,7 +1075,7 @@ struct LCSettingsView: View {
             }
             .pickerStyle(.menu)
             .disabled(!czfExpiryReminderEnabled)
-            Text("关闭后立即取消待发提醒；开启时更改时间或首档后，下次进入 App 列表时按新设置重排")
+            Text("关闭后取消待发通知并隐藏设置页宿主签名横幅；更改时间或首档后，下次进入 App 列表时按新设置重排")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             .onAppear { refreshNotificationAuth() }
@@ -1182,7 +1182,8 @@ struct LCSettingsView: View {
     // Link 直推 LCEnvironmentCheckView，不新造路由）；已过期
     // 红字+红图标更醒目。没风险/已关闭/读不到时整段不渲染。
     @ViewBuilder private var czfHostExpiryBannerSection: some View {
-        if let expiryDate = czfHostExpiryDate,
+        if czfExpiryReminderEnabled,
+           let expiryDate = czfHostExpiryDate,
            let daysLeft = czfHostExpiryDaysLeft,
            daysLeft <= 7,
            czfHostExpiryDismissedFor != expiryDate.timeIntervalSince1970 {
