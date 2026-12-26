@@ -525,24 +525,20 @@ struct CZFAppGridView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.top, 24)
         }
-        // 未解锁时保留原来的透明长按区（人脸识别唤起），不要删。
-        // 3.8.441（用户 13:07 令）：“解锁隐藏 App”按钮去掉，
-        // 改成长按 App 页空白处显示隐藏 App——可见按钮会暴露
-        // “这里藏了东西”，长按空白处才是隐蔽入口。透明长按
-        // 区还在下面，点按不到、长按才弹人脸识别。
+        // 用户反馈空白处长按不好用：改成整行可点的入口，一次点按
+        // 仍走原有身份验证回调；认证前不渲染隐藏 App 内容。
         if hiddenCount > 0 && !hiddenUnlocked {
-            Color.clear
-                .frame(height: LCAppBannerRootView.bannerHeight)
-                .contentShape(Rectangle())
-                // VoiceOver：透明区无标签、长按手势 VoiceOver 找不到；
-                // 加标签与动作，调已有的人脸识别闭包。
-                .accessibilityLabel("解锁隐藏 App")
-                .accessibilityAction {
-                    onAuthenticateHidden()
-                }
-                .onLongPressGesture {
-                    onAuthenticateHidden()
-                }
+            Button(action: onAuthenticateHidden) {
+                Label("显示隐藏 App", systemImage: "lock.open")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: LCAppBannerRootView.bannerHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("解锁并显示隐藏 App")
+            .accessibilityHint("通过身份验证后显示隐藏 App")
         }
         }
         // 第一百二十九版：逐格亮度在本视图出现时取一次，壁纸
