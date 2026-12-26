@@ -124,6 +124,9 @@ struct LCSettingsView: View {
     // Picker 可调；CZFExpiryReminder.schedule 读同一键拼档位。
     // 存 Int 天数，不存 Date（第十轮教训）。CZF 前缀，进设置备份。
     @AppStorage("CZFExpiryRemindFirstDays") private var czfExpiryRemindFirstDays = 3
+    // 到期提醒总开关默认开、提醒时间默认 09:00，沿用旧版行为。
+    @AppStorage("CZFExpiryReminderEnabled") private var czfExpiryReminderEnabled = true
+    @AppStorage("CZFExpiryReminderMinuteOfDay") private var czfExpiryReminderMinuteOfDay = 9 * 60
     
     @State var store : Store = .Unknown
     
@@ -283,6 +286,32 @@ struct LCSettingsView: View {
         case .ephemeral: return "临时"
         @unknown default: return "未知"
         }
+    }
+    private var czfExpiryReminderTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                let stored = czfExpiryReminderMinuteOfDay
+                let minuteOfDay = (0..<24 * 60).contains(stored) ? stored : 9 * 60
+                let now = Date()
+                return Calendar.current.date(bySettingHour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0, of: now) ?? now
+            },
+            set: { date in
+                let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+                czfExpiryReminderMinuteOfDay = (components.hour ?? 9) * 60 + (components.minute ?? 0)
+            }
+        )
+    }
+    private var czfExpiryReminderTimeText: String {
+        let stored = czfExpiryReminderMinuteOfDay
+        let minuteOfDay = (0..<24 * 60).contains(stored) ? stored : 9 * 60
+        return String(format: "%02d:%02d", minuteOfDay / 60, minuteOfDay % 60)
+    }
+    private var czfExpiryReminderSummary: String {
+        guard czfExpiryReminderEnabled else { return "已关闭" }
+        let time = czfExpiryReminderTimeText
+        return czfExpiryRemindFirstDays == 1
+            ? "到期前 1 天 / 当天 \(time)"
+            : "到期前 \(czfExpiryRemindFirstDays) 天 / 1 天 / 当天 \(time)"
     }
     private func refreshNotificationAuth() {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
@@ -1004,19 +1033,34 @@ struct LCSettingsView: View {
                     .buttonStyle(.borderless)
                 }
             }
-            // 3.8.639（UI 打磨）：证书到期提醒说明行——首档 / 1 天 /
-            // 当天 09:00 各推一条；3.8.658（F1）：首档天数可调，
-            // 下面 Picker 改档位，文案跟当前档位走（首档=1 时
-            // 不重复写两遍 1 天）。改档位后当场不重排，下次进
-            // App 列表才按新档位排，行文案写明。
-            HStack {
-                LCSettingsIcon(systemName: "bell.badge", color: .orange)
-                Text("证书到期提醒")
-                Spacer()
-                Text(czfExpiryRemindFirstDays == 1 ? "到期前 1 天 / 当天 09:00" : "到期前 \(czfExpiryRemindFirstDays) 天 / 1 天 / 当天 09:00")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            // 首档 / 1 天 / 到期当天各推一条；时刻统一由下方选择，
+            // 首档=1 时说明里不重复写两遍 1 天。
+            Toggle(isOn: $czfExpiryReminderEnabled) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        LCSettingsIcon(systemName: "bell.badge", color: .orange)
+                        Text("证书到期提醒")
+                    }
+                    Text(czfExpiryReminderSummary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .onChange(of: czfExpiryReminderEnabled) { enabled in
+                if enabled {
+                    CZFExpiryReminder.refresh(apps: sharedModel.apps, hiddenApps: sharedModel.hiddenApps)
+                } else {
+                    CZFExpiryReminder.cancelAll()
+                }
+            }
+            DatePicker(selection: czfExpiryReminderTimeBinding, displayedComponents: [.hourAndMinute]) {
+                HStack {
+                    LCSettingsIcon(systemName: "clock", color: .orange)
+                    Text("提醒时间")
+                }
+            }
+            .datePickerStyle(.compact)
+            .disabled(!czfExpiryReminderEnabled)
             // 3.8.658（F1）：首档提前天数 Picker——默认 3 天；
             // Int 天数，不存 Date（第十轮教训）。
             Picker(selection: $czfExpiryRemindFirstDays) {
@@ -1030,7 +1074,8 @@ struct LCSettingsView: View {
                 }
             }
             .pickerStyle(.menu)
-            Text("改动后下次进入 App 列表时按新档位重排提醒")
+            .disabled(!czfExpiryReminderEnabled)
+            Text("关闭后立即取消待发提醒；开启时更改时间或首档后，下次进入 App 列表时按新设置重排")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             .onAppear { refreshNotificationAuth() }

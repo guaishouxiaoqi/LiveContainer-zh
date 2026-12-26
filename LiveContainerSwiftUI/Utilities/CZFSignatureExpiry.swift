@@ -149,8 +149,9 @@ enum CZFSignatureExpiryReader {
 // 坑（解剖自我 2026-12-02 到期，全靠外部 cron 提醒），应用内
 // 提醒覆盖全部 App。只提醒，不续签：不恢复设置页已删的续签区，
 // 不加任何续签动作。
-// 口径：到期前 首档 / 1 天 / 当天 09:00 各推一条（首档默认 3 天，
-// 设置页可调 1/3/5/7/14 天，见 CZFExpiryReminder.firstDays）；
+// 口径：到期前首档 / 1 天 / 当天各推一条，统一使用设置页所选时刻
+//（默认 09:00）（首档默认 3 天，设置页可调 1/3/5/7/14 天，
+// 见 CZFExpiryReminder.firstDays）；
 // 已过的档位不补推（当天 09:00 已过就不排当天的），已过期不排。identifier 用
 // 确定性 `CZFExpiry-<bundlePath>-<3|1|0>`，每次刷新先按前缀清
 // 掉该 App 的旧待发再重排（重签后续期、旧提醒自动作废）。
@@ -166,7 +167,18 @@ enum CZFExpiryReminder {
     // 一律回落 3 天，现有行为一字不变；identifier 前缀不动，
     // 旧提醒仍按前缀清掉重排。
     static let firstDaysKey = "CZFExpiryRemindFirstDays"
+    static let enabledKey = "CZFExpiryReminderEnabled"
+    static let minuteOfDayKey = "CZFExpiryReminderMinuteOfDay"
     static let firstDaysOptions = [1, 3, 5, 7, 14]
+    // 新开关默认开、时间默认 09:00，保证旧版本已在用的提醒升级后
+    // 保持原行为；关闭时只取消 CZFExpiry- 待发通知，不影响其它通知。
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+    }
+    static var minuteOfDay: Int {
+        let stored = UserDefaults.standard.object(forKey: minuteOfDayKey) as? Int ?? 9 * 60
+        return (0..<24 * 60).contains(stored) ? stored : 9 * 60
+    }
     static var firstDays: Int {
         let stored = UserDefaults.standard.object(forKey: firstDaysKey) as? Int ?? 3
         return (1...30).contains(stored) ? stored : 3
@@ -176,6 +188,7 @@ enum CZFExpiryReminder {
     }
 
     static func schedule(for items: [CZFSignatureExpiry]) {
+        guard isEnabled else { cancelAll(); return }
         guard !items.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
@@ -185,6 +198,7 @@ enum CZFExpiryReminder {
             case .notDetermined:
                 center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
                     guard granted else { return }
+                    guard isEnabled else { cancelAll(); return }
                     scheduleAuthorized(items, center: center)
                 }
             default:
@@ -194,18 +208,22 @@ enum CZFExpiryReminder {
     }
 
     private static func scheduleAuthorized(_ items: [CZFSignatureExpiry], center: UNUserNotificationCenter) {
+        guard isEnabled else { cancelAll(); return }
         let now = Date()
         let calendar = Calendar.current
         // 先清旧待发再重排：同一 App 的三档 identifier 前缀固定，
         // 清掉重排才不会让重签前的旧提醒留着误报。
         center.getPendingNotificationRequests { pending in
+            guard isEnabled else { cancelAll(); return }
             var removeIDs: [String] = []
             var adds: [UNNotificationRequest] = []
+            let minuteOfDay = reminderMinuteOfDay
             for item in items {
                 let prefix = "CZFExpiry-\(item.bundlePath)-"
                 removeIDs += pending.map(\.identifier).filter { $0.hasPrefix(prefix) }
                 for daysBefore in thresholds {
-                    guard let fireDate = calendar.date(byAdding: .day, value: -daysBefore, to: calendar.startOfDay(for: item.expiryDate))?.addingTimeInterval(9 * 60 * 60),
+                    guard let reminderDay = calendar.date(byAdding: .day, value: -daysBefore, to: calendar.startOfDay(for: item.expiryDate)),
+                          let fireDate = calendar.date(bySettingHour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0, of: reminderDay),
                           fireDate > now else { continue }
                     let content = UNMutableNotificationContent()
                     content.title = "签名快到期"
@@ -219,9 +237,32 @@ enum CZFExpiryReminder {
             if !removeIDs.isEmpty {
                 center.removePendingNotificationRequests(withIdentifiers: removeIDs)
             }
+            guard isEnabled else { cancelAll(); return }
             for request in adds {
                 center.add(request)
             }
+        }
+    }
+
+    // 设置页切到“开启”时立即按当前 App 快照排期；读 mobileprovision
+    // 在后台进行，沿用 Reader 的 mtime/size 缓存，不阻塞设置界面。
+    static func refresh(apps: [LCAppModel], hiddenApps: [LCAppModel]) {
+        guard isEnabled else { cancelAll(); return }
+        let entries = CZFSignatureExpiryReader.snapshotEntries(apps: apps, hiddenApps: hiddenApps)
+        Task.detached(priority: .utility) {
+            let items = CZFSignatureExpiryReader.loadAll(entries: entries)
+            await MainActor.run {
+                schedule(for: items)
+            }
+        }
+    }
+
+    static func cancelAll() {
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { pending in
+            let ids = pending.map(\.identifier).filter { $0.hasPrefix("CZFExpiry-") }
+            guard !ids.isEmpty else { return }
+            center.removePendingNotificationRequests(withIdentifiers: ids)
         }
     }
 
