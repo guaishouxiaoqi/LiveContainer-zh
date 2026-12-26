@@ -3016,11 +3016,8 @@ private struct LCAppListRootView : View, LCAppBannerDelegate, LCAppModelDelegate
             VStack {
                 // 同一轮 body 构建里复用，避免行列表、动画和计数重复筛选。
                 let filteredHiddenAppsForRender = sharedModel.isHiddenAppUnlocked ? filteredHiddenApps : []
-                // 隐藏区（3.8.280）：没人脸识别 = 只留一个 App 行高的
-                // 空白，连“隐藏 App”几个字都不留，不留任何“这里藏了
-                // 东西”的痕迹；长按空白处弹人脸识别，通过后 App 直接
-                // 显示在列表里，不带标题。严格/非严格开关不再管列表
-                // 显示（只剩 LCWebView 的链接跳转还在用它）。
+                // 用户反馈空白处长按不好用：列表和网格统一使用整行
+                // 点按入口，仍调用原有身份验证，通过后才显示隐藏 App。
                 if sharedModel.hiddenApps.count > 0 {
                     if sharedModel.isHiddenAppUnlocked {
                         LazyVStack {
@@ -3037,12 +3034,19 @@ private struct LCAppListRootView : View, LCAppBannerDelegate, LCAppModelDelegate
                         .transition(.opacity)
                         .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenAppsForRender)
                     } else {
-                        Color.clear
-                            .frame(height: LCAppBannerRootView.bannerHeight)
-                            .contentShape(Rectangle())
-                            .onLongPressGesture {
-                                Task { await authenticateUser() }
-                            }
+                        Button {
+                            Task { await authenticateUser() }
+                        } label: {
+                            Label("显示隐藏 App", systemImage: "lock.open")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: LCAppBannerRootView.bannerHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("解锁并显示隐藏 App")
+                        .accessibilityHint("通过身份验证后显示隐藏 App")
                     }
                 }
 
