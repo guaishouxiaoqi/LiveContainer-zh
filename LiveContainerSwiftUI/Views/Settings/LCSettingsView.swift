@@ -184,7 +184,8 @@ struct LCSettingsView: View {
                     updateInfo = nil
                     if let urlError = error as? URLError, urlError.code == .timedOut {
                         updateStatusText = "检查超时，点一下重试"
-                    } else if let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                    } else if !error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
                         updateStatusText = "检查失败：\(detail)"
                     } else {
                         updateStatusText = "检查失败，点一下重试"
