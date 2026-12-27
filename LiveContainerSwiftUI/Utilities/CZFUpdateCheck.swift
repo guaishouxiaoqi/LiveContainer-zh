@@ -15,6 +15,26 @@ struct CZFUpdateInfo {
     let message: String?
 }
 
+enum CZFUpdateCheckError: LocalizedError {
+    case rateLimited
+    case httpStatus(Int)
+    case invalidResponse
+    case missingCommit
+
+    var errorDescription: String? {
+        switch self {
+        case .rateLimited:
+            return "GitHub 接口暂时限流，请稍后再试"
+        case .httpStatus(let code):
+            return "更新源返回 HTTP \(code)"
+        case .invalidResponse:
+            return "更新源响应无法解析"
+        case .missingCommit:
+            return "更新信息里没有提交号"
+        }
+    }
+}
+
 enum CZFUpdateCheck {
     private static let apiURL = URL(string: "https://api.github.com/repos/guaishouxiaoqi/LiveContainer-zh/releases/tags/update")!
     private static let fallbackIPAURL = URL(string: "https://github.com/guaishouxiaoqi/LiveContainer-zh/releases/download/update/LiveContainer.ipa")!
@@ -43,23 +63,62 @@ enum CZFUpdateCheck {
     /// 查一次 fork update：正文第一行就是 "**Commit:** [完整 SHA](...)"，
     /// 资产里找独立版 LiveContainer.ipa（不是 +SideStore 那个二合一版）。
     static func check(completion: @escaping (Result<CZFUpdateInfo, Error>) -> Void) {
+        checkOnce(attempt: 1, completion: completion)
+    }
+
+    private static func checkOnce(attempt: Int, completion: @escaping (Result<CZFUpdateInfo, Error>) -> Void) {
         var request = URLRequest(url: apiURL)
-        // 3.8.645（B1）：更新检查请求无超时，弱网下“检查中…”可卡
-        // URLSession 默认 60 秒；15 秒超时走现有失败分支
-        //（“检查失败，点一下重试”），期间设置行不再一直转。
+        // GitHub 未登录 API 按来源 IP 限额 60 次/小时；手动点
+        // 检查与每日静默检查共用这个口径。必须先看 HTTP 状态：
+        // 403/429 的限流响应不是 Release JSON，旧代码会把它误报
+        // 成“没有提交号”。瞬时网络错误与 5xx 只自动重试一次，
+        // 限流不重试，避免加重配额消耗。
         request.timeoutInterval = 15
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("LiveContainer", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: request) { data, _, error in
+        URLSession.shared.dataTask(with: request) { data, response, error in
             if let error {
-                completion(.failure(error))
+                if attempt == 1, shouldRetry(error: error, statusCode: nil) {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+                        checkOnce(attempt: 2, completion: completion)
+                    }
+                } else {
+                    completion(.failure(error))
+                }
+                return
+            }
+            guard let httpResponse = response as? HTTPURLResponse else {
+                completion(.failure(CZFUpdateCheckError.invalidResponse))
+                return
+            }
+            let statusCode = httpResponse.statusCode
+            if statusCode == 403 || statusCode == 429 {
+                let remaining = httpResponse.value(forHTTPHeaderField: "X-RateLimit-Remaining")?.trimmingCharacters(in: .whitespaces)
+                let retryAfter = httpResponse.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces)
+                if remaining == "0" || retryAfter != nil {
+                    completion(.failure(CZFUpdateCheckError.rateLimited))
+                    return
+                }
+            }
+            guard (200..<300).contains(statusCode) else {
+                if attempt == 1, shouldRetry(error: nil, statusCode: statusCode) {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+                        checkOnce(attempt: 2, completion: completion)
+                    }
+                } else {
+                    completion(.failure(CZFUpdateCheckError.httpStatus(statusCode)))
+                }
                 return
             }
             guard let data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let body = json["body"] as? String,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                completion(.failure(CZFUpdateCheckError.invalidResponse))
+                return
+            }
+            guard let body = json["body"] as? String,
                   let fullSHA = updateCommitSHA(from: body) else {
-                completion(.failure(NSError(domain: "CZFUpdateCheck", code: -1,
-                                            userInfo: [NSLocalizedDescriptionKey: "update 信息里没有提交号"])))
+                completion(.failure(CZFUpdateCheckError.missingCommit))
                 return
             }
             var publishedAt: Date?
@@ -78,6 +137,22 @@ enum CZFUpdateCheck {
                                                downloadURL: downloadURL,
                                                message: updateMessage(from: body))))
         }.resume()
+    }
+
+    private static func shouldRetry(error: Error?, statusCode: Int?) -> Bool {
+        if let statusCode {
+            return (500..<600).contains(statusCode)
+        }
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost,
+             .networkConnectionLost, .dnsLookupFailed,
+             .notConnectedToInternet, .internationalRoamingOff,
+             .callIsActive, .dataNotAllowed, .badServerResponse:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func updateCommitSHA(from body: String) -> String? {

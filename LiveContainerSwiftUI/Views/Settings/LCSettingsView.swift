@@ -180,9 +180,15 @@ struct LCSettingsView: View {
             DispatchQueue.main.async {
                 updateChecking = false
                 switch result {
-                case .failure:
+                case .failure(let error):
                     updateInfo = nil
-                    updateStatusText = "检查失败，点一下重试"
+                    if let urlError = error as? URLError, urlError.code == .timedOut {
+                        updateStatusText = "检查超时，点一下重试"
+                    } else if let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                        updateStatusText = "检查失败：\(detail)"
+                    } else {
+                        updateStatusText = "检查失败，点一下重试"
+                    }
                 case .success(let info):
                     // #14：current 为 nil 时不要断言有新版
                     if let current = CZFUpdateCheck.currentCommit() {
