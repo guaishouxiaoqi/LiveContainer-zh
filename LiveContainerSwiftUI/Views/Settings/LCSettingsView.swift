@@ -148,9 +148,8 @@ struct LCSettingsView: View {
     @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
     // App 内更新检查（CZF，2026-10-29）：查 fork 自己的 update release
     // release，对比本机 LCVersionInfo 里的短提交号；有新版不
-    // 自己下载安装（侧载 App 换不了自己的包），而是跳
-    // sideinstaller://install?url=，由 SideInstaller 🅥 下载、
-    // 签名、覆盖安装，SideInstaller 那边还会再弹一次确认。
+    // 自己下载安装（侧载 App 换不了自己的包），只提供自有 IPA
+    // 直链，用户下载后用 SideKit 签名并覆盖安装。
     @State private var updateStatusText = "点一下检查"
     @State private var updateChecking = false
     @State private var updateInfo: CZFUpdateInfo?
@@ -212,13 +211,8 @@ struct LCSettingsView: View {
                                 text += " · \(formatter.string(from: date))"
                             }
                             updateStatusText = text
-                            // 3.8.445（用户 13:53 令“点击检查更新
-                            // 自动更新”）：查到新版直接跳 SideInstaller
-                            // 安装，不用再点“去 SideInstaller 更新”。
-                            // SideInstaller 没装时 open 回调报失败、
-                            // 弹提示，下面两行跳转按钮还在，可手动点
-                            // Seal。
-                            openSideInstallerInstall()
+                            // SideKit 流程：手动检查只提示有新版，
+                            // 不再自动打开 SideInstaller/Seal。
                         }
                     } else {
                         updateInfo = nil
@@ -228,53 +222,26 @@ struct LCSettingsView: View {
             }
         }
     }
-    private func openSideInstallerInstall() {
+    // 打开自有 IPA 下载链接：交给系统默认处理，用户下载后
+    // 用 SideKit 签名并覆盖安装；不假定 SideKit 有 URL scheme。
+    private func openInstallLink() {
         guard let info = updateInfo else { return }
-        var components = URLComponents()
-        components.scheme = "sideinstaller"
-        components.host = "install"
-        components.queryItems = [URLQueryItem(name: "url", value: info.downloadURL.absoluteString)]
-        guard let url = components.url else { return }
-        UIApplication.shared.open(url, options: [:]) { success in
-            // 3.8.528（L55）：open 的 completion 不保证回主线程
-            //（LCAppListView:4111/:4156 同款已写“回调里回主线
-            // 程写提示”），errorInfo/errorShow 是 @State，回调
-            // 里直接写会报 Publishing changes、提示可能不弹；
-            // 本函数是同步函数不能 await，用 main.async。
+        UIApplication.shared.open(info.downloadURL, options: [:]) { success in
+            // 3.8.528（L55）：completion 不保证回主线程，
+            // @State 写放 main.async。
             if !success {
                 DispatchQueue.main.async {
-                    errorInfo = "没能打开 SideInstaller 🅥，请确认它已安装"
+                    errorInfo = "没能打开 IPA 下载链接，请改用复制链接"
                     errorShow = true
                 }
             }
         }
     }
-    // 去 Seal 更新：照抄 openSideInstallerInstall，只换 scheme。
-    // Seal 注册了 seal 和 sidestore 两个 scheme，用户定用
-    // sidestore://install?url= 这个格式，不要自创 seal://。
-    private func openSealInstall() {
-        guard let info = updateInfo else { return }
-        var components = URLComponents()
-        components.scheme = "sidestore"
-        components.host = "install"
-        components.queryItems = [URLQueryItem(name: "url", value: info.downloadURL.absoluteString)]
-        guard let url = components.url else { return }
-        UIApplication.shared.open(url, options: [:]) { success in
-            // 3.8.528（L55）：同 openSideInstallerInstall，
-            // completion 不保证回主线程，@State 写放 main.async。
-            if !success {
-                DispatchQueue.main.async {
-                    errorInfo = "没能打开 Seal，请确认它已安装"
-                    errorShow = true
-                }
-            }
-        }
-    }
-    // 复制安装链接：把新版 IPA 直链拷到剪贴板，粘到浏览器就能下载安装。
+    // 复制安装链接：把新版 IPA 直链拷到剪贴板，粘贴到浏览器下载后用 SideKit 安装。
     private func copyInstallLink() {
         guard let info = updateInfo else { return }
         UIPasteboard.general.string = info.downloadURL.absoluteString
-        successInfo = "安装链接已复制，粘贴到浏览器即可下载安装"
+        successInfo = "安装链接已复制，下载后请用 SideKit 签名安装"
         successShow = true
     }
     private var notificationAuthText: String {
@@ -1240,9 +1207,9 @@ struct LCSettingsView: View {
             }
             .disabled(updateChecking)
             if updateInfo != nil {
-                // 第八十三版：先小字显示这版的更新说明（release 正文
-                // 的 Message 行，CZFUpdateCheck 已截好长度），再是下面
-                // 三个更新入口；没有说明就不显示这一行。
+            // 第八十三版：先小字显示这版的更新说明（release 正文
+            // 的 Message 行，CZFUpdateCheck 已截好长度），再是下面
+            // 两个 SideKit 更新入口；没有说明就不显示这一行。
                 if let updateMessage = updateInfo?.message, !updateMessage.isEmpty {
                     Text(updateMessage)
                         .font(.footnote)
@@ -1250,19 +1217,11 @@ struct LCSettingsView: View {
                         .lineLimit(3)
                 }
                 Button {
-                    openSideInstallerInstall()
+                    openInstallLink()
                 } label: {
                     HStack {
                         LCSettingsIcon(systemName: "arrow.clockwise.circle", color: .green)
-                        Text("去 SideInstaller 更新")
-                    }
-                }
-                Button {
-                    openSealInstall()
-                } label: {
-                    HStack {
-                        LCSettingsIcon(systemName: "arrow.clockwise.circle", color: .green)
-                        Text("去 Seal 更新")
+                        Text("打开 IPA 下载链接")
                     }
                 }
                 Button {
@@ -1273,7 +1232,7 @@ struct LCSettingsView: View {
                         Text("复制安装链接")
                     }
                 }
-                Text("点更新会跳到 SideInstaller 🅥 下载安装，安装时会关闭 LiveContainer，装好后重新打开；更新前建议先在数据管理里备份一次。")
+                Text("下载 IPA 后用 SideKit 签名覆盖安装；更新前建议先在数据管理里备份一次。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 // 3.8.450：三条作者链接搬到版本页脚——点“解剖自我 🅥
